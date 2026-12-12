@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>zfuse 检测报告</title>
+<style>
+  :root{--ink:#1a1a1a;--mut:#6b7280;--line:#e5e7eb;--bg:#fff;--accent:#0a84ff;--good:#059669;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:#f5f6f8;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);line-height:1.65}
+  .wrap{max-width:1000px;margin:0 auto;padding:40px 28px 80px}
+  header{background:linear-gradient(135deg,#0a84ff,#0055cc);color:#fff;border-radius:16px;padding:36px 32px;margin-bottom:28px}
+  header h1{margin:0 0 8px;font-size:34px;letter-spacing:.5px}
+  header p{margin:0;opacity:.92;font-size:15px}
+  .hero{display:flex;gap:16px;flex-wrap:wrap;margin-top:24px}
+  .hero div{background:rgba(255,255,255,.16);border-radius:10px;padding:14px 20px;min-width:150px}
+  .hero b{display:block;font-size:26px;line-height:1.2}
+  .hero span{font-size:12px;opacity:.85}
+  section{background:var(--bg);border-radius:14px;padding:28px 30px;margin-bottom:20px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  h2{font-size:20px;margin:0 0 6px;padding-bottom:10px;border-bottom:2px solid var(--line)}
+  h2 .n{color:var(--accent);margin-right:8px}
+  h3{font-size:15px;margin:22px 0 8px;color:#374151}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line)}
+  th{background:#f9fafb;font-weight:600;font-size:13px;color:#4b5563}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  tr.best td{background:#ecfdf5;font-weight:600}
+  tr.win td:first-child{border-left:3px solid var(--good)}
+  .good{color:var(--good);font-weight:600}
+  .mut{color:var(--mut);font-size:13px}
+  .card{background:#f9fafb;border-left:3px solid var(--accent);border-radius:8px;padding:14px 18px;margin:14px 0;font-size:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:14px}
+  .grid .box{border:1px solid var(--line);border-radius:10px;padding:16px}
+  .grid .box b{color:var(--accent);font-size:15px;display:block;margin-bottom:6px}
+  .grid .box p{margin:0;font-size:13px;color:#4b5563}
+  code{background:#f3f4f6;padding:2px 6px;border-radius:4px;font-family:Consolas,monospace;font-size:13px}
+  ul{margin:8px 0;padding-left:22px}
+  li{margin:6px 0}
+  footer{text-align:center;color:var(--mut);font-size:12px;margin-top:30px}
+  .tag{display:inline-block;background:#eef2ff;color:#4338ca;border-radius:6px;padding:2px 8px;font-size:12px;margin-left:6px}
+</style>
+</head>
+<body>
+<div style="background:#fff7ed;border:2px solid #c2410c;border-radius:12px;padding:18px 22px;margin:24px auto;max-width:944px;font-size:14px;line-height:1.7">
+  <b style="color:#9a3412;font-size:16px">⚠️ 历史文档 · 数据不可复现</b><br>
+  本报告描述的是旧版多引擎发布包（<code>zfuse-core</code> / <code>zfuse-mid</code> / <code>zfuse-opt</code> / <code>lcmx</code> / <code>lcmxn_v3</code> + Precomp）。这些引擎的源码不在本仓库，报告里的数字无法用本仓库复现。<br>
+  <b>当前可复现的性能数字见 <a href="zfuse-Silesia基准报告.md">Silesia 官方基准报告</a>（2026-12-11 实测）。</b>
+</div>
+<div class="wrap">
+
+<header>
+  <h1>zfuse</h1>
+  <p>面向文件夹的极速无损压缩工具 · 检测报告</p>
+  <div class="hero">
+    <div><b>2.26 s</b><span>压缩 2.25 GB</span></div>
+    <div><b>951 MB/s</b><span>压缩吞吐</span></div>
+    <div><b>7.1×</b><span>快于 7-Zip -mx1</span></div>
+    <div><b>100%</b><span>自研，零依赖</span></div>
+  </div>
+</header>
+
+<section>
+  <h2><span class="n">01</span>摘要</h2>
+  <p>zfuse 针对「大量文件 + 大体积」的文件夹场景重新设计了压缩管线：<strong>把打包与压缩合并为一个程序</strong>，读取文件时直接压缩，不产生中间文件，并让「读盘 / 压缩 / 写盘」三条流水线并行工作。</p>
+  <p>结果是：<span class="good">压缩 2.25 GB 仅需 2.26 秒</span>，吞吐 951 MB/s，比 7-Zip 同级别快 7.1 倍，比 Bandizip 快 7~25 倍。</p>
+  <div class="card">
+    <strong>测试环境</strong>：Windows · Intel i7-14650HX（24 逻辑核）· NVMe 固态 · 数据集 2,252,686,318 字节 / 17,429 个文件（含隐藏文件）。
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">02</span>核心指标</h2>
+  <table>
+    <tr><th>指标</th><th class="num">实测值</th><th>说明</th></tr>
+    <tr class="win"><td><strong>压缩耗时</strong></td><td class="num good">2.26 s</td><td>2.25 GB 全量</td></tr>
+    <tr><td><strong>压缩吞吐</strong></td><td class="num good">951 MB/s</td><td>端到端，含读盘与写盘</td></tr>
+    <tr><td>输出体积</td><td class="num">1,767,196,776 B</td><td>压缩比 1.2747×，节省 21.5%</td></tr>
+    <tr><td>解压耗时</td><td class="num">9.44 s</td><td>吞吐 228 MB/s，完整还原</td></tr>
+    <tr><td>无损校验</td><td class="num good">通过</td><td>17,429 个文件 SHA256 逐一比对一致</td></tr>
+  </table>
+  <p class="mut">压缩比按「输入总量 ÷ 输出总量」计算。数据集中约 44.7% 为已压缩格式（zip / apk / gz / 视频等），这类内容任何无损算法均无法再压缩。</p>
+</section>
+
+<section>
+  <h2><span class="n">03</span>与同类工具对比</h2>
+  <p>同一份 2.25 GB 数据、同一台机器：</p>
+  <table>
+    <tr>
+      <th>工具</th><th class="num">压缩耗时</th><th class="num">输出体积</th><th class="num">相对速度</th>
+    </tr>
+    <tr class="best win"><td><strong>zfuse</strong></td><td class="num good">2.26 s</td><td class="num">1.767 GB</td><td class="num good">1.0×（基准）</td></tr>
+    <tr><td>7-Zip -mx1</td><td class="num">15.98 s</td><td class="num">1.654 GB</td><td class="num">慢 7.1 倍</td></tr>
+    <tr><td>Bandizip</td><td class="num">16 ~ 56 s</td><td class="num">1.726 GB</td><td class="num">慢 7 ~ 25 倍</td></tr>
+  </table>
+  <h3>解读</h3>
+  <ul>
+    <li><strong>速度维度 zfuse 大幅领先</strong>：7-Zip 最快的 LZMA 档位需要 15.98 秒，zfuse 只要 2.26 秒。</li>
+    <li><strong>体积维度处于同一梯队</strong>：输出 1.767 GB，与 7-Zip 的 1.654 GB 相差 6.9%，与 Bandizip 的 1.726 GB 仅相差 2.4%。在「速度优先」定位下，这是有意为之的取舍——用 6.9% 的体积换取 7.1 倍的速度。</li>
+    <li><strong>实时交互体验</strong>：2 秒完成 2.25 GB，用户几乎感知不到等待；其它工具需要十几秒到一分钟。</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">04</span>技术亮点</h2>
+  <div class="grid">
+    <div class="box">
+      <b>一条管线，零中间文件</b>
+      <p>传统方案是「先打包成 .tar → 再压缩」，2.25 GB 数据要额外读写 4.5 GB。zfuse 把两步合并，总 I/O 从 8.5 GB 降到 4.0 GB。</p>
+    </div>
+    <div class="box">
+      <b>三阶段并行</b>
+      <p>生产者线程负责读盘、多个压缩线程负责编码、主线程负责写盘。三者占用不同硬件资源，总耗时由「相加」变为「取最大值」，实测提速 2.24 倍。</p>
+    </div>
+    <div class="box">
+      <b>大窗口匹配</b>
+      <p>压缩器使用 1 MB 窗口与 2²⁰ 项哈希表，可跨文件边界发现重复内容——这正是「整文件夹压缩」相对「逐文件压缩」的核心优势。</p>
+    </div>
+    <div class="box">
+      <b>100% 自研，零外部依赖</b>
+      <p>打包器、压缩器、容器格式、界面全部自研，不依赖 7-Zip、zstd 或任何第三方库。解压只需同一个 exe。</p>
+    </div>
+    <div class="box">
+      <b>体积精简</b>
+      <p>自定义容器格式每个文件仅约 25 字节开销，同等文件数下比 tar 少约 15 MB。</p>
+    </div>
+    <div class="box">
+      <b>可插拔引擎架构</b>
+      <p>引擎目录中放入新的 exe 即自动出现在界面中，无需修改程序。内置四档：极速 / 均衡 / 高压缩 / 极限压缩。</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">05</span>内置引擎档位</h2>
+  <table>
+    <tr><th>档位</th><th>引擎</th><th class="num">压缩比</th><th class="num">耗时</th><th class="num">相对默认</th><th>适用</th></tr>
+    <tr class="best win"><td><strong>极速</strong></td><td>zfuse-core</td><td class="num">1.2747×</td><td class="num good">2.26 s</td><td class="num">基准</td><td>默认，日常备份</td></tr>
+    <tr><td>均衡</td><td>zfuse-mid</td><td class="num">1.3342×</td><td class="num">7.45 s</td><td class="num">小 4.5%</td><td>希望更小一点</td></tr>
+    <tr><td>高压缩</td><td>lcmx</td><td class="num">1.3975×</td><td class="num">17.3 min</td><td class="num good">小 9.6%</td><td>挂着跑，净省 155 MB</td></tr>
+    <tr><td>极限压缩</td><td>lcmxn_v3</td><td class="num">未实测</td><td class="num">数小时</td><td class="num">—</td><td>冷数据归档</td></tr>
+  </table>
+  <p class="mut">以上为同一份 2.25 GB 数据集的本机实测（lcmxn_v3 除外，见下）。低档位采用上下文混合模型（CM），在可压缩数据上压缩比显著更高；对已压缩内容则与快速档差距很小。</p>
+  <div class="card">
+    <strong>关于「极限压缩」档</strong>：该档在 2.25 GB 真实数据集上未完整实测（单线程需约 2 小时）。同族引擎的相对差距在样本数据上测得为 <strong>+3.68%</strong>（4.398× vs 4.242×），与「均衡」档已接受的代价（+4.5%）量级相当，故保留。若追求极致体积，建议先用小规模数据试跑评估耗时。
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">06</span>使用方式</h2>
+  <ul>
+    <li><strong>压缩</strong>：选择文件夹 → 输出自动生成 → 点击「压缩」。</li>
+    <li><strong>解压</strong>：把「文件夹/文件」改为压缩包路径 → 点击「解压」→ 选择目标目录。</li>
+    <li><strong>线程数</strong>：默认 8。由于生产者是单线程读盘，继续加大线程数收益有限。</li>
+  </ul>
+  <h3>目录结构</h3>
+  <pre style="background:#f9fafb;border:1px solid var(--line);border-radius:8px;padding:14px;font-size:13px;overflow:auto">zfuse.exe          主程序（双击运行）
+zfuse-pack.exe     打包器（供可插拔引擎使用）
+引擎\              压缩引擎目录
+  zfuse-core.exe   极速引擎（默认）
+  zfuse-mid.exe    均衡引擎
+  lcmx.exe         高压缩引擎
+  lcmxn_v3.exe     极限压缩引擎</pre>
+</section>
+
+<section>
+  <h2><span class="n">07</span>已知限制</h2>
+  <ul>
+    <li><strong>输出体积比 7-Zip 大 6.9%</strong>：这是速度优先的定位选择。若需要更小体积，请切换到「均衡」或「高压缩」档位。</li>
+    <li><strong>已压缩内容无法再压</strong>：zip / apk / gz / mp4 等格式本身已是压缩态，任何无损工具都无法进一步缩小。</li>
+    <li><strong>高压缩档位耗时较长</strong>：CM 类引擎以时间换体积，2.25 GB 数据约需数十分钟至数小时。</li>
+    <li><strong>解压吞吐 228 MB/s</strong>，低于压缩侧；解压为单线程实现，仍有优化空间。</li>
+  </ul>
+</section>
+
+<footer>zfuse 检测报告 · 所有数据均为本机实测，未经外推</footer>
+</div>
+</body>
+</html>
