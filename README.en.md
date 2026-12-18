@@ -3,7 +3,7 @@
 **A lossless compressor built for file trees** — pure C, single executable, zero third-party dependencies.
 
 > 📄 [Silesia benchmark report](docs/zfuse-Silesia基准报告.md) — compression data from v1.3.0 with raw numbers and reproduction steps
-> 📄 [v1.4.0 → v1.6.0 implementation report](docs/zfuse-优化实施详细报告-v1.4-v1.6.md) — review items, benchmarks, tests and deferred design work (Chinese, with English summary)
+> 📄 [v1.4.0 → v1.6.0 implementation report](docs/zfuse-v1.4-v1.6-implementation-report.en.md) · [中文版](docs/zfuse-优化实施详细报告-v1.4-v1.6.md) — review items, benchmarks, tests and deferred design work
 > 📄 [Work report](docs/zfuse-full-work-report.en.md) · [Audit report](docs/zfuse-严格审计报告.md) — historical, describing the old multi-engine release bundle
 
 [中文](README.md) | **English**

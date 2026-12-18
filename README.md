@@ -3,7 +3,7 @@
 **为文件树设计的无损压缩器** —— 纯 C 实现，单文件可执行，零第三方依赖。
 
 > 📄 [Silesia 官方基准报告](docs/zfuse-Silesia基准报告.md) —— v1.3.0 压缩数据，含原始数据与复现方法
-> 📄 [v1.4.0 → v1.6.0 优化实施详细报告](docs/zfuse-优化实施详细报告-v1.4-v1.6.md) —— 评审文档逐项落实、基准、测试与遗留设计项
+> 📄 [v1.4.0 → v1.6.0 优化实施详细报告](docs/zfuse-优化实施详细报告-v1.4-v1.6.md)（[English](docs/zfuse-v1.4-v1.6-implementation-report.en.md)）—— 评审文档逐项落实、基准、测试与遗留设计项
 > 📄 [完整工作报告](docs/zfuse-完整工作报告.md) · [严格审计报告](docs/zfuse-严格审计报告.md) —— 历史记录，描述的是旧版多引擎发布包
 
 **中文** | [English](README.en.md)
