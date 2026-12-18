@@ -331,8 +331,10 @@ static void zbwt_rcd_init(ZBWT_RCD *d, const uint8_t *in, size_t sn)
 {
     int i;
     d->range = 0xFFFFFFFFu; d->code = 0; d->in = in; d->ip = 0; d->sn = sn; d->err = 0;
-    for (i = 0; i < 5; ++i)
-        d->code = (d->code << 8) | (uint32_t)((d->ip < sn) ? in[d->ip++] : 0);
+    for (i = 0; i < 5; ++i) {
+        if (d->ip < sn) d->code = (d->code << 8) | (uint32_t)in[d->ip++];
+        else { d->code <<= 8; d->err = 1; }    /* 输入不足 5 字节：不再用 0 冒充码流 */
+    }
 }
 
 static uint32_t zbwt_rcd_bit(ZBWT_RCD *d, uint16_t *pr)
@@ -351,7 +353,8 @@ static uint32_t zbwt_rcd_bit(ZBWT_RCD *d, uint16_t *pr)
     }
     while (d->range < (1u << 24)) {
         d->range <<= 8;
-        d->code = (d->code << 8) | (uint32_t)((d->ip < d->sn) ? d->in[d->ip++] : 0);
+        if (d->ip < d->sn) d->code = (d->code << 8) | (uint32_t)d->in[d->ip++];
+        else { d->code <<= 8; d->err = 1; }    /* 码流耗尽：置错误，由解码端拒绝 */
     }
     return bit;
 }
@@ -391,11 +394,13 @@ typedef struct {
 
 static void zbwt_model_init(ZBWT_MODEL *m)
 {
+    /* 概率数组单独初始化；末尾的 32 位统计计数器 nSym 不能被按 16 位填成 0x04000400 */
     uint16_t *q = (uint16_t *)m;
-    size_t n = sizeof(*m) / sizeof(uint16_t);
+    size_t n = (size_t)((uint8_t *)&m->mt[0] - (uint8_t *)m) / sizeof(uint16_t);
     size_t i;
     for (i = 0; i < n; ++i) q[i] = (uint16_t)ZBWT_RCINIT;
     for (i = 0; i < 256; ++i) { m->mt[i] = (uint8_t)i; m->mpos[i] = (uint8_t)i; }
+    m->nSym = 0;
 }
 
 /* 把符号 s 移到 MTF 表头。秩太大时不动（惰性 MTF），
@@ -529,6 +534,7 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
     uint32_t nrun = 0;
     int prevB = 0;
     double t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0, t4 = 0.0;
+    (void)t0; (void)t1; (void)t2; (void)t3; (void)t4;   /* 非 ZBWT_TEST 构建只用于免告警 */
 
     if (!src || !dst) return 0;
     if (n < ZBWT_MIN_BLOCK || n > ZBWT_MAX_BLOCK) return 0;
@@ -580,11 +586,11 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
         run++;
         if (c.err) break;
     }
-    if (!c.err && run) zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB);
+    if (!c.err && run) { zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB); nrun++; }
     t4 = ZBWT_T0();
-    if (c.err) { free(m); free(SA); return 0; }
+    if (c.err) { free(m); free(col); free(SA); return 0; }
     zbwt_rce_flush(&c);
-    if (c.err) { free(m); free(SA); return 0; }
+    if (c.err) { free(m); free(col); free(SA); return 0; }
 
     total = ZBWT_HDR + c.op;
 #ifdef ZBWT_TEST
@@ -608,6 +614,7 @@ int zfuse_bwt_decode(const uint8_t *src, size_t sn, uint8_t *dst, size_t dn)
     int prevB = 0;
     size_t pos = 0;
     double d0 = 0.0, d1 = 0.0, d2 = 0.0;
+    (void)d0; (void)d1; (void)d2;
 
     if (!src || !dst) return -1;
     if (dn == 0) return -1;
@@ -624,11 +631,13 @@ int zfuse_bwt_decode(const uint8_t *src, size_t sn, uint8_t *dst, size_t dn)
     zbwt_model_init(m);
 
     zbwt_rcd_init(&d, src + ZBWT_HDR, sn - ZBWT_HDR);
+    if (d.err) { free(m); free(B); return -1; }
 
     d0 = ZBWT_T0();
     while (pos < dn) {
         uint32_t sym, len, i;
         zbwt_dec_run(&d, m, &sym, &len, &prevSym, &prevB);
+        if (d.err) { free(m); free(B); return -1; }
         if (len == 0u || (size_t)len > dn - pos) { free(m); free(B); return -1; }
         for (i = 0; i < len; ++i) B[pos + i] = (uint8_t)sym;
         pos += len;
@@ -834,27 +843,41 @@ static int zbwt_test_file(const char *path, size_t bsz)
         total_in += got;
         if (got < bsz) break;
     }
+    if (ferror(f)) { printf("  读取错误\n"); ok = 0; }
     t1 = zbwt_now();
     fclose(f);
     enc_mbs = (t1 > t0) ? (double)total_in / (t1 - t0) / 1e6 : 0.0;
-    /* 再跑一遍：编码后单独计时解码 */
+    /* 再跑一遍：包括末尾不足一块，分别记录实际解码字节与原样回退字节 */
     {
         FILE *g = fopen(path, "rb");
-        if (g) {
+        if (!g) { printf("  重开失败\n"); ok = 0; }
+        else {
             double tdec = 0.0;
-            while (fread(in, 1, bsz, g) == bsz) {
-                size_t cl = zfuse_bwt_encode(in, bsz, cmp, bsz + bsz / 8 + 4096);
-                if (cl != 0) {
+            size_t raw_stored = 0, dec_bytes = 0;
+            for (;;) {
+                size_t got = fread(in, 1, bsz, g);
+                size_t cl;
+                if (got == 0) break;
+                cl = zfuse_bwt_encode(in, got, cmp, got + got / 8 + 4096);
+                if (cl == 0) {
+                    raw_stored += got;          /* 回退原样：由调用方直接存 */
+                } else {
                     double ta = zbwt_now();
-                    if (zfuse_bwt_decode(cmp, cl, dec, bsz) != 0 || memcmp(in, dec, bsz) != 0) {
-                        printf("  块往返失败\n");
+                    if (zfuse_bwt_decode(cmp, cl, dec, got) != 0 || memcmp(in, dec, got) != 0) {
+                        printf("  块往返失败 (n=%zu)\n", got);
                         ok = 0;
                     }
                     tdec += zbwt_now() - ta;
+                    dec_bytes += got;
                 }
+                if (got < bsz) break;
             }
+            if (ferror(g)) { printf("  读取错误\n"); ok = 0; }
             fclose(g);
-            dec_mbs = (tdec > 0.0) ? (double)total_in / tdec / 1e6 : 0.0;
+            dec_mbs = (tdec > 0.0) ? (double)dec_bytes / tdec / 1e6 : 0.0;
+            printf("    [校验] 实际解码 %zu 字节，原样回退 %zu 字节（合计 %zu）\n",
+                   dec_bytes, raw_stored, dec_bytes + raw_stored);
+            if (dec_bytes + raw_stored != total_in) ok = 0;
         }
     }
     printf("文件 %s: 原始=%zu 压缩后=%zu 比=%.3fx 编码=%.2f MB/s 解码=%.2f MB/s %s\n",
@@ -898,9 +921,10 @@ static int zbwt_dump_column(const char *inpath, const char *outpath, size_t bsz)
     return 1;
 }
 
-/* 分层诊断：分别检查 BWT 层（SA→L→逆变换）与熵编解码层 */
-static void zbwt_debug_case(const char *tag, const uint8_t *data, size_t n)
+/* 分层诊断：分别检查 BWT 层（SA→L→逆变换）与熵编解码层。返回 1 表示全部正确。 */
+static int zbwt_debug_case(const char *tag, const uint8_t *data, size_t n)
 {
+    int ok = 1;
     int32_t N = (int32_t)n + 1;
     int32_t *T   = (int32_t *)malloc((size_t)N * sizeof(int32_t));
     int32_t *SA  = (int32_t *)malloc((size_t)N * sizeof(int32_t));
@@ -913,15 +937,15 @@ static void zbwt_debug_case(const char *tag, const uint8_t *data, size_t n)
     size_t i, cl, bad_bwt = 0, bad_rt = 0, bad_enc = 0;
     int32_t prim = -1;
 
-    if (!T || !SA || !tt || !Lex || !exp || !out || !buf) goto done;
+    if (!T || !SA || !tt || !Lex || !exp || !out || !buf) { ok = 0; goto done; }
     for (i = 0; i < n; ++i) T[i] = (int32_t)data[i] + 1;
     T[n] = 0;
-    if (zbwt_sais(T, SA, N, 257) != 0) { printf("  sa 失败\n"); goto done; }
+    if (zbwt_sais(T, SA, N, 257) != 0) { printf("  sa 失败\n"); ok = 0; goto done; }
     for (i = 0; i < (size_t)N; ++i) if (SA[i] == 0) { prim = (int32_t)i; break; }
     for (i = 0; i < n; ++i) { int32_t q = SA[i + 1]; Lex[i] = (uint8_t)(q ? data[q - 1] : data[n - 1]); }
 
     zbwt_build_column(data, n, SA, prim, Lex);
-    if (zbwt_inverse(Lex, n, (size_t)prim, exp) != 0) { printf("  逆变换失败\n"); goto done; }
+    if (zbwt_inverse(Lex, n, (size_t)prim, exp) != 0) { printf("  逆变换失败\n"); ok = 0; goto done; }
     for (i = 0; i < n; ++i) if (exp[i] != data[i]) { bad_bwt = i + 1; break; }
 
     cl = zfuse_bwt_encode(data, n, buf, cap);
@@ -930,6 +954,7 @@ static void zbwt_debug_case(const char *tag, const uint8_t *data, size_t n)
     } else {
         bad_enc = 1;
     }
+    if (bad_bwt || bad_rt || bad_enc) ok = 0;
     printf("  DBG tag=%s n=%zu bwt_bad=%zu rt_bad=%zu enc=%s prim=%d hdr=%u\n",
            tag, n, bad_bwt, bad_rt, bad_enc ? "fail" : "ok", (int)prim,
            (cl ? (int)zbwt_get32(buf + 8) : -1));
@@ -951,6 +976,7 @@ static void zbwt_debug_case(const char *tag, const uint8_t *data, size_t n)
     }
 done:
     free(T); free(SA); free(tt); free(Lex); free(exp); free(out); free(buf);
+    return ok;
 }
 
 /* 多模式 × 多尺寸的往返矩阵，定位首个失配 */
@@ -996,12 +1022,12 @@ static int zbwt_test_matrix(void)
     return ok;
 }
 
-/* 边界尺寸：编码返回 0 或逐字节还原，都算正确 */
+/* 边界尺寸：编码返回 0 或逐字节还原都算正确；截断码流必须被拒绝 */
 static int zbwt_test_small(void)
 {
     static const size_t sizes[] = {0,1,2,3,4,5,7,8,15,16,17,31,32,63,64,65,100,255,256,1000,4095,4096,65537};
     size_t i;
-    int ok = 1;
+    int ok = 1, tr_checks = 0;
     for (i = 0; i < sizeof(sizes)/sizeof(sizes[0]); ++i) {
         size_t n = sizes[i];
         size_t cap = n + n / 8 + 4096;
@@ -1010,7 +1036,8 @@ static int zbwt_test_small(void)
         uint8_t *out  = (uint8_t *)malloc(n ? n : 1);
         size_t j, cl;
         if (!data || !buf || !out) { free(data); free(buf); free(out); return 0; }
-        for (j = 0; j < n; ++j) data[j] = (uint8_t)(zbwt_rnd32() & 0xFFu);
+        /* 确定的可压缩样本（随机数据多数会回退原样，截断分支进不去） */
+        for (j = 0; j < n; ++j) data[j] = (uint8_t)("abcdefgh abcdefgh abcxy"[j % 24]);
         cl = zfuse_bwt_encode(data, n, buf, cap);
         if (cl != 0) {
             if (zfuse_bwt_decode(buf, cl, out, n) != 0 || memcmp(data, out, n) != 0) {
@@ -1018,15 +1045,18 @@ static int zbwt_test_small(void)
                 ok = 0;
             }
         }
-        /* 截断的码流必须被拒绝 */
-        if (cl > 16) {
-            if (zfuse_bwt_decode(buf, cl / 2, out, n) == 0 && n > 0) {
-                /* 截断后可能仍"解出"东西，但长度必须不符才算通过；这里只要求不崩 */
+        /* 截断的码流必须被拒绝（不再靠补 0 蒙混过关） */
+        if (cl > 16 && n > 0) {
+            size_t half = cl / 2;
+            tr_checks++;
+            if (zfuse_bwt_decode(buf, half, out, n) == 0) {
+                printf("小尺寸 n=%zu 截断到 %zu 字节未被拒绝\n", n, half);
+                ok = 0;
             }
         }
         free(data); free(buf); free(out);
     }
-    printf("边界尺寸测试: %s\n", ok ? "通过" : "失败");
+    printf("边界尺寸测试: %s（截断拒绝检查 %d 次）\n", ok ? "通过" : "失败", tr_checks);
     return ok;
 }
 
@@ -1098,20 +1128,51 @@ int main(int argc, char **argv)
 
     {
         uint8_t *dt = (uint8_t *)malloc(100000);
-        zbwt_gen_text(dt, 257);
-        zbwt_debug_case("文本257", dt, 257);
-        zbwt_gen_text(dt, 1000);
-        zbwt_debug_case("文本1000", dt, 1000);
-        free(dt);
+        if (!dt) ok = 0;
+        else {
+            zbwt_gen_text(dt, 257);
+            ok &= zbwt_debug_case("文本257", dt, 257);
+            zbwt_gen_text(dt, 1000);
+            ok &= zbwt_debug_case("文本1000", dt, 1000);
+            free(dt);
+        }
     }
     {
         size_t bn = 16777216;
         uint8_t *bd = (uint8_t *)malloc(bn);
         if (bd) {
             zbwt_gen_text(bd, bn);
-            zbwt_debug_case("big16M", bd, bn);
+            ok &= zbwt_debug_case("big16M", bd, bn);
             free(bd);
-        }
+        } else ok = 0;
+    }
+    /* 16 MiB 上限相邻尺寸：≤上限必须能往返，>上限必须干净回退 0 */
+    {
+        static const size_t ns[] = {0x1000000u - 16384u, 0x1000000u, 0x1000000u + 1u};
+        uint8_t *bd = (uint8_t *)malloc(0x1000000u + 1u);
+        uint8_t *bb = (uint8_t *)malloc(0x1000000u + (0x1000000u / 8) + 4096u);
+        if (bd && bb) {
+            for (int k = 0; k < 3; ++k) {
+                size_t n = ns[k], j;
+                for (j = 0; j < n; ++j) bd[j] = (uint8_t)("limit test pattern 0123456789\n"[j % 32]);
+                size_t cl = zfuse_bwt_encode(bd, n, bb, n + n / 8 + 4096);
+                if (k < 2) {
+                    int good = (cl != 0);
+                    if (good) {
+                        uint8_t *oo = (uint8_t *)malloc(n);
+                        if (!oo || zfuse_bwt_decode(bb, cl, oo, n) != 0 || memcmp(bd, oo, n) != 0) good = 0;
+                        free(oo);
+                    }
+                    printf("上限测试 n=%zu 编码=%s\n", n, good ? "通过" : "失败");
+                    if (!good) ok = 0;
+                } else {
+                    int good = (cl == 0);
+                    printf("上限测试 n=%zu 超限回退=%s\n", n, good ? "通过" : "失败");
+                    if (!good) ok = 0;
+                }
+            }
+        } else ok = 0;
+        free(bd); free(bb);
     }
 
     printf("\n");
